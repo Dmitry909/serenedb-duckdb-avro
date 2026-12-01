@@ -9,6 +9,7 @@
 namespace duckdb {
 
 class AvroReader;
+avro_file_reader_t OpenAvroStream(FileHandle &file);
 
 struct AvroFileReaderClose {
 	void operator()(avro_file_reader_t reader) const {
@@ -64,6 +65,7 @@ public:
 	string GetMetadataValue(const string &key) const;
 
 public:
+	unique_ptr<FileHandle> stream;
 	unique_ptr<std::remove_pointer_t<avro_file_reader_t>, AvroFileReaderClose> reader;
 	unique_ptr<avro_value_iface_t, AvroValueIfaceDecref> value_iface;
 	idx_t block_count;

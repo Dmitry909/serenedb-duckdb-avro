@@ -215,28 +215,49 @@ struct AvroSchemaDecref {
 	}
 };
 
+avro_file_reader_t OpenAvroStream(FileHandle &file) {
+	auto read = [](void *context, void *buffer, int64_t size) -> int64_t {
+		try {
+			return static_cast<FileHandle *>(context)->Read(buffer, NumericCast<idx_t>(size));
+		} catch (const std::exception &error) {
+			avro_set_error("%s", error.what());
+			return -1;
+		}
+	};
+	auto input = avro_reader_callback(read, &file);
+	avro_file_reader_t opened;
+	if (!input || avro_reader_reader(input, &opened)) {
+		throw InvalidInputException("Failed to read Avro file: %s", avro_strerror());
+	}
+	return opened;
+}
+
 AvroReader::AvroReader(ClientContext &context, OpenFileInfo file, const AvroFileReaderOptions &options)
     : BaseFileReader(file) {
 	auto &fs = FileSystem::GetFileSystem(context);
 
-	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ;
+	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | options.compression;
 	flags.SetCachingMode(CachingMode::ALWAYS_CACHE);
 	auto file_handle = fs.OpenFile(this->file, flags);
-	auto total_size = file_handle->GetFileSize();
-
-	local_buffer = Allocator::DefaultAllocator().Allocate(total_size);
-	fs.Read(*file_handle, local_buffer.get(), total_size);
-
-	avro_file_reader_t opened;
-	if (avro_file_reader_memory(const_char_ptr_cast(local_buffer.get()), total_size, &opened)) {
-		throw InvalidInputException(avro_strerror());
+	if (file_handle->CanSeek()) {
+		auto total_size = file_handle->GetFileSize();
+		local_buffer = Allocator::DefaultAllocator().Allocate(total_size);
+		file_handle->Read(context, local_buffer.get(), total_size, 0);
+		avro_file_reader_t opened;
+		if (avro_file_reader_memory(const_char_ptr_cast(local_buffer.get()), total_size, &opened)) {
+			throw InvalidInputException(avro_strerror());
+		}
+		reader.reset(opened);
+		size_t count;
+		if (avro_file_reader_get_block_count(reader.get(), &count)) {
+			throw InvalidInputException(avro_strerror());
+		}
+		block_count = count;
+	} else {
+		stream = std::move(file_handle);
+		reader.reset(OpenAvroStream(*stream));
+		block_count = 1;
 	}
-	reader.reset(opened);
-	size_t file_block_count;
-	if (avro_file_reader_get_block_count(reader.get(), &file_block_count)) {
-		throw InvalidInputException(avro_strerror());
-	}
-	block_count = file_block_count;
 
 	const unique_ptr<std::remove_pointer_t<avro_schema_t>, AvroSchemaDecref> schema_owner(
 	    avro_file_reader_get_writer_schema(reader.get()));
@@ -263,24 +284,27 @@ AvroReader::AvroReader(ClientContext &context, OpenFileInfo file, const AvroFile
 
 AvroReaderScanState::AvroReaderScanState(ClientContext &context, AvroReader &reader_p) : reader(reader_p) {
 	read_chunk.Initialize(context, {reader.duckdb_type}, STANDARD_VECTOR_SIZE);
-	if (avro_file_block_reader_create(reader.reader.get(), &block_reader)) {
+	if (!reader.stream && avro_file_block_reader_create(reader.reader.get(), &block_reader)) {
 		throw InvalidInputException(avro_strerror());
 	}
 	if (avro_generic_value_new(reader.value_iface.get(), &value)) {
-		avro_file_block_reader_close(block_reader);
-		block_reader = nullptr;
+		if (block_reader) {
+			avro_file_block_reader_close(block_reader);
+		}
 		throw InvalidInputException(avro_strerror());
 	}
 }
 
 AvroReaderScanState::~AvroReaderScanState() {
 	avro_value_decref(&value);
-	avro_file_block_reader_close(block_reader);
+	if (block_reader) {
+		avro_file_block_reader_close(block_reader);
+	}
 }
 
 void AvroReaderScanState::SelectBlock(idx_t block_index) {
 	avro_value_reset(&value);
-	if (avro_file_block_reader_select_block(block_reader, block_index)) {
+	if (block_reader && avro_file_block_reader_select_block(block_reader, block_index)) {
 		throw InvalidInputException(avro_strerror());
 	}
 }
@@ -649,7 +673,9 @@ void AvroReader::Read(AvroReaderScanState &scan_state, DataChunk &output) {
 	D_ASSERT(scan_state.read_chunk.ColumnCount() == 1);
 	auto &read_vec = scan_state.read_chunk.data[0];
 	int ret = 0;
-	while ((ret = avro_file_block_reader_read_value(scan_state.block_reader, &scan_state.value)) == 0) {
+	while ((ret = scan_state.block_reader
+	                  ? avro_file_block_reader_read_value(scan_state.block_reader, &scan_state.value)
+	                  : avro_file_reader_read_value(reader.get(), &scan_state.value)) == 0) {
 		TransformValue(&scan_state.value, avro_type, read_vec, out_idx++);
 		if (out_idx == STANDARD_VECTOR_SIZE) {
 			break;

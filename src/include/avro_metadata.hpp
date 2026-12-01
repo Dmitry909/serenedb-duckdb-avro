@@ -8,6 +8,7 @@ namespace duckdb {
 
 struct AvroMetadataBindData : public TableFunctionData {
 	string file_path;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 };
 
 struct AvroMetadataGlobalState : public GlobalTableFunctionState {
@@ -22,7 +23,7 @@ struct AvroMetadataGlobalState : public GlobalTableFunctionState {
 	idx_t offset;
 	size_t metadata_count;
 	avro_file_reader_t reader;
-	AllocatedData local_buffer;
+	unique_ptr<FileHandle> file;
 };
 
 struct AvroMetadata {

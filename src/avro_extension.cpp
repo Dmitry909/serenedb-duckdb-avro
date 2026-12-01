@@ -20,6 +20,8 @@ namespace duckdb {
 static void LoadInternal(ExtensionLoader &loader) {
 	// Register a scalar function
 	auto table_function = MultiFileFunction<AvroMultiFileInfo>("read_avro");
+	table_function.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("file_compression", LogicalType::VARCHAR); });
 	table_function.projection_pushdown = true;
 	loader.RegisterFunction(MultiFileReader::CreateFunctionSet(table_function));
 

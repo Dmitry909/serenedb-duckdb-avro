@@ -1,0 +1,28 @@
+# name: test/sql/external_compression.test
+# description: read externally compressed Avro blocks through a sequential handle
+# group: [sql]
+
+require avro
+
+require parquet
+
+statement ok
+COPY (SELECT i AS id FROM range(20000) t(i)) TO '{TEST_DIR}/blocks.avro' (FORMAT AVRO, CODEC 'deflate')
+
+foreach codec gzip zstd
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/blocks.avro'))
+TO '{TEST_DIR}/avro_{codec}.bin' (FORMAT BLOB, COMPRESSION '{codec}')
+
+query II
+SELECT count(*), sum(id) FROM read_avro('{TEST_DIR}/avro_{codec}.bin', file_compression='{codec}')
+----
+20000	199990000
+
+query I
+SELECT value FROM avro_metadata('{TEST_DIR}/avro_{codec}.bin', file_compression='{codec}') WHERE key='avro.codec'
+----
+deflate
+
+endloop

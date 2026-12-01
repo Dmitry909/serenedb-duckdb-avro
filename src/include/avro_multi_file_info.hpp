@@ -12,7 +12,10 @@
 
 namespace duckdb {
 
-class AvroFileReaderOptions : public BaseFileReaderOptions {};
+class AvroFileReaderOptions : public BaseFileReaderOptions {
+public:
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
+};
 
 struct AvroMultiFileInfo : MultiFileReaderInterface {
 	static unique_ptr<MultiFileReaderInterface> CreateInterface(ClientContext &context);

@@ -12,6 +12,10 @@ static unique_ptr<FunctionData> AvroMetadataBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<AvroMetadataBindData>();
 	result->file_path = input.inputs[0].ToString();
+	auto mode = input.named_parameters.find("file_compression");
+	if (mode != input.named_parameters.end()) {
+		result->compression = FileCompressionType::ParseReadOption(StringValue::Get(mode->second));
+	}
 
 	names.emplace_back("key");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -30,20 +34,10 @@ static unique_ptr<GlobalTableFunctionState> AvroMetadataInit(ClientContext &cont
 	OpenFileInfo file;
 	file.path = bind_data.file_path;
 
-	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ;
+	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | bind_data.compression;
 	flags.SetCachingMode(CachingMode::ALWAYS_CACHE);
-	auto file_handle = fs.OpenFile(file, flags);
-	auto total_size = file_handle->GetFileSize();
-
-	auto &local_buffer = result->local_buffer;
-	local_buffer = Allocator::DefaultAllocator().Allocate(total_size);
-	fs.Read(*file_handle, local_buffer.get(), total_size);
-
-	auto avro_reader = avro_reader_memory(const_char_ptr_cast(local_buffer.get()), total_size);
-
-	if (avro_reader_reader(avro_reader, &result->reader)) {
-		throw InvalidInputException("Failed to read Avro file: %s", avro_strerror());
-	}
+	result->file = fs.OpenFile(file, flags);
+	result->reader = OpenAvroStream(*result->file);
 
 	if (avro_file_reader_get_metadata_count(result->reader, &result->metadata_count)) {
 		throw InvalidInputException("Failed to get metadata count");
@@ -78,6 +72,8 @@ static void AvroMetadataFunction(ClientContext &context, TableFunctionInput &dat
 TableFunction AvroMetadata::GetFunction() {
 	TableFunction func("avro_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
 	                   AvroMetadataFunction, AvroMetadataBind, AvroMetadataInit);
+	func.GetSignature().WithTypedKwargs(
+	    "options", [](TypedKwargs &options) { options.Add("file_compression", LogicalType::VARCHAR); });
 	return func;
 }
 

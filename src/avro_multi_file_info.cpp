@@ -17,12 +17,15 @@ unique_ptr<BaseFileReaderOptions> AvroMultiFileInfo::InitializeOptions(ClientCon
 bool AvroMultiFileInfo::ParseCopyOption(ClientContext &context, const Identifier &key, const vector<Value> &values,
                                         BaseFileReaderOptions &options_p, vector<Identifier> &expected_names,
                                         vector<LogicalType> &expected_types) {
-	// We currently do not have any options for the scanner, so we always return false
 	return false;
 }
 
 bool AvroMultiFileInfo::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
                                     MultiFileOptions &file_options, BaseFileReaderOptions &options) {
+	if (key == "file_compression") {
+		options.Cast<AvroFileReaderOptions>().compression = FileCompressionType::ParseReadOption(StringValue::Get(val));
+		return true;
+	}
 	return false;
 }
 
